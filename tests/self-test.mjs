@@ -16,30 +16,30 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repo = process.argv[3]
+const repoDir = process.argv[3]
   ? resolve(process.argv[3])
   : resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const input = resolve(process.argv[2]);
-const out1 = join(tmpdir(), "v5-selftest-out1");
-const out2 = join(tmpdir(), "v5-selftest-out2");
+const snapshotPath = resolve(process.argv[2]);
+const firstOut = join(tmpdir(), "v6-selftest-out1");
+const secondOut = join(tmpdir(), "v6-selftest-out2");
 
-async function sha256(path) {
+async function fileHash(path) {
   return createHash("sha256").update(await readFile(path)).digest("hex");
 }
 
-function run(dir) {
-  return new Promise((res, rej) => {
-    const proc = spawn("node", ["main.ts", "--input", input], {
-      cwd: repo,
+function runEntry(dir) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const proc = spawn("node", ["main.ts", "--input", snapshotPath], {
+      cwd: repoDir,
       env: { ...process.env, MAKEFUN_OUTPUT_DIR: dir },
     });
-    let out = "";
-    let err = "";
-    proc.stdout.on("data", (d) => { out += d; });
-    proc.stderr.on("data", (d) => { err += d; });
+    let stdout = "";
+    let stderr = "";
+    proc.stdout.on("data", (d) => { stdout += d; });
+    proc.stderr.on("data", (d) => { stderr += d; });
     proc.on("close", (code) => {
-      if (code !== 0) rej(new Error(`main.ts exited ${code}\n${err}`));
-      else res(out);
+      if (code !== 0) rejectPromise(new Error(`main.ts exited ${code}\n${stderr}`));
+      else resolvePromise(stdout);
     });
   });
 }
@@ -49,28 +49,30 @@ function fail(msg) {
   process.exit(1);
 }
 
-async function exists(p) {
+async function pathExists(p) {
   try { await stat(p); return true; } catch { return false; }
 }
 
 async function main() {
-  const summary = await run(out1);
-  await run(out2);
+  const summary = await runEntry(firstOut);
+  await runEntry(secondOut);
 
   for (const f of ["board.json", "data.js"]) {
-    const [a, b] = await Promise.all([sha256(join(out1, f)), sha256(join(out2, f))]);
+    const [a, b] = await Promise.all([fileHash(join(firstOut, f)), fileHash(join(secondOut, f))]);
     if (a !== b) fail(`determinism: ${f} differs between runs`);
     console.log(`determinism ${f}: identical (${a.slice(0, 16)})`);
   }
-  if (await exists(join(out1, "dossier.json")) && await exists(join(out2, "dossier.json"))) {
-    const [a, b] = await Promise.all([sha256(join(out1, "dossier.json")), sha256(join(out2, "dossier.json"))]);
+  const dossierInBoth = await pathExists(join(firstOut, "dossier.json")) &&
+    await pathExists(join(secondOut, "dossier.json"));
+  if (dossierInBoth) {
+    const [a, b] = await Promise.all([fileHash(join(firstOut, "dossier.json")), fileHash(join(secondOut, "dossier.json"))]);
     if (a !== b) fail("determinism: dossier.json differs between runs");
     console.log("determinism dossier.json: identical");
   } else {
     console.log("determinism dossier.json: skipped (no screenshots in repo yet)");
   }
 
-  const board = JSON.parse(await readFile(join(out1, "board.json"), "utf8"));
+  const board = JSON.parse(await readFile(join(firstOut, "board.json"), "utf8"));
   const rows = board.rows;
   if (rows.length < 100 || rows.length > 4000) fail(`row count ${rows.length} outside 100-4000`);
   for (let i = 0; i < rows.length; i++) {
@@ -89,7 +91,7 @@ async function main() {
       }
     }
   }
-  const snap = JSON.parse(await readFile(input, "utf8"));
+  const snap = JSON.parse(await readFile(snapshotPath, "utf8"));
   const boardSlugs = new Set(rows.map((r) => r.slug));
   for (const slug of snap.watchlist) {
     if (!boardSlugs.has(slug)) fail(`missing watchlist slug ${slug}`);
@@ -100,7 +102,7 @@ async function main() {
   // dashboard or the docs are rewritten. The board checksum below is the
   // v6 board (pooled categories, lambda 30, +TVL×chains interaction); if
   // it changes, the model changed, and the entry is a different board.
-  const boardHash = await sha256(join(out1, "board.json"));
+  const boardHash = await fileHash(join(firstOut, "board.json"));
   if (!boardHash.startsWith("16509555b1aa54e6")) {
     fail(`board checksum moved: ${boardHash.slice(0, 16)} (expected 16509555b1aa54e6)`);
   }
@@ -121,7 +123,7 @@ async function main() {
   }
   console.log(`verdicts: FARM ${gotVerdicts.FARM} / MARGINAL ${gotVerdicts.MARGINAL} / THIN ${gotVerdicts.THIN} / SKIP ${gotVerdicts.SKIP}`);
 
-  const dashDir = join(out1, "dashboard");
+  const dashDir = join(firstOut, "dashboard");
   const names = (await readdir(dashDir)).filter((n) => /\.(js|css|html|md)$/.test(n));
   let sourceBytes = 0;
   for (const n of names) sourceBytes += (await stat(join(dashDir, n))).size;
@@ -136,15 +138,15 @@ async function main() {
   if (/fetch\s*\(|XMLHttpRequest|new WebSocket/.test(genAppJs)) {
     fail("generated app.js makes network requests");
   }
-  const srcAppJs = await readFile(join(repo, "dashboard", "app.js"), "utf8");
+  const srcAppJs = await readFile(join(repoDir, "dashboard", "app.js"), "utf8");
   if (!srcAppJs.includes("__MODEL_JSON__")) fail("source dashboard/app.js lost its __MODEL_JSON__ placeholder");
   if (/fetch\s*\(|XMLHttpRequest|new WebSocket/.test(srcAppJs)) {
     fail("source dashboard/app.js makes network requests");
   }
   console.log("dashboard: model injected, no network calls in source or generated app.js");
 
-  const shotDir = join(out1, "screenshots");
-  if (await exists(shotDir)) {
+  const shotDir = join(firstOut, "screenshots");
+  if (await pathExists(shotDir)) {
     for (const n of await readdir(shotDir)) {
       const size = (await stat(join(shotDir, n))).size;
       if (size > 524288) fail(`screenshot ${n} ${size} bytes > 512KB cap`);
@@ -163,7 +165,7 @@ async function main() {
 
   // v6 assertions: 5 numeric features incl. the interaction, metrics at
   // the verified values, no stale v5 numbers in the method note.
-  const dataSrc = await readFile(join(out1, "data.js"), "utf8");
+  const dataSrc = await readFile(join(firstOut, "data.js"), "utf8");
   const data = JSON.parse(dataSrc.replace(/^window\.RADAR_DATA = /, "").replace(/;\s*$/, ""));
   const numeric = data.model.features.filter((f) => !f.name.startsWith("category:"));
   if (numeric.length !== 5) fail(`numeric features ${numeric.length}, expected 5`);

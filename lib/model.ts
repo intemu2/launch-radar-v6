@@ -1,8 +1,14 @@
-// Token Launch Radar v5 — model, validation, odds, farm plans.
-// Written from scratch in this session from the frozen snapshot.
-// One ridge model prices every row: the same function scores the board
-// and the page (see recomputeRow in dashboard/app.js).
-// All money figures below are the model's own claim, never make.fun's.
+// Token Launch Radar v6 — curve, validation, odds, farm plans.
+//
+// One ridge curve prices every row: the same fitted function scores the
+// board and the detail page (the dashboard re-prices a row from the
+// coefficients main.ts injects, so the two can never drift apart).
+// The v6 curve is the v5 curve plus one term — the product of log TVL and
+// log chain count — fitted at the same lambda, 30. Everything below is
+// written out in full here so the entry needs no dependency at runtime:
+// the linear algebra, the held-out checks, the odds table and the farm
+// economics all live in this one module. Money figures are the model's
+// own claim, never make.fun's.
 
 export interface Protocol {
   slug: string;
@@ -25,51 +31,52 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const REF_DATE = "2026-11-14";
-export const LAMBDA = 30;
-export const BOARD_N = 198;
-export const PLAN_DEPOSIT = 1000; // dollars; see farm-plan note for why not $100
+export const SNAPSHOT_DATE = "2026-11-14";
+export const RIDGE_LAMBDA = 30;
+export const BOARD_ROWS = 198;
+export const STANDARD_DEPOSIT = 1000; // dollars; see the farm-plan note for why not $100
 
-// Categories the house rule itself excludes from the launch race:
-// an exchange, a bridge, or a staking product is not a launch candidate.
-export const EXCL_CAT = new Set([
+// Categories the house rule itself keeps out of the launch race: an
+// exchange, a bridge, or a staking product is not a launch candidate.
+export const EXCLUDED_CATEGORIES = new Set([
   "Bridge", "CEX", "Canonical Bridge", "Cross Chain Bridge",
   "Liquid Restaking", "Liquid Staking", "Restaked BTC",
 ]);
 
-const CHG_LO = -60;
-const CHG_HI = 120;
+const GROWTH_FLOOR = -60;
+const GROWTH_CEIL = 120;
 
-export function clamp(v: number, lo: number, hi: number): number {
+function clampTo(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-export function ageDays(p: Protocol): number | null {
+export function listedAgeDays(p: Protocol): number | null {
   if (!p.listed_at) return null;
-  const [y, m, d] = p.listed_at.split("-").map(Number);
-  const listed = Date.UTC(y, m - 1, d);
+  const [year, month, day] = p.listed_at.split("-").map(Number);
+  const listed = Date.UTC(year, month - 1, day);
   const ref = Date.UTC(2026, 10, 14);
   return Math.max(1, Math.round((ref - listed) / 86400000));
 }
 
-function isVersionedOrWrapped(name: string): boolean {
+function looksVersionedOrWrapped(name: string): boolean {
   return /\s(v2|V2|2\.0|3\.0)\s*$/.test(name) ||
     /\b(wrapped|staked|staking)\b/i.test(name);
 }
 
-/** A protocol is an eligible launch candidate when DefiLlama records no
- *  token for it, it is not an exchange/bridge/staking product, and its
- *  name is not a versioned or wrapped/staked variant. */
-export function isEligible(p: Protocol): boolean {
+// A protocol counts as an eligible launch candidate when DefiLlama
+// records no token for it, it is not an exchange/bridge/staking product,
+// and its name is not a versioned or wrapped/staked variant.
+export function isLaunchCandidate(p: Protocol): boolean {
   if (p.gecko_id !== null || p.symbol !== null) return false;
-  if (p.category !== null && EXCL_CAT.has(p.category)) return false;
-  if (isVersionedOrWrapped(p.name)) return false;
+  if (p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) return false;
+  if (looksVersionedOrWrapped(p.name)) return false;
   return true;
 }
 
 // ---------------------------------------------------------------------------
-// Ridge regression (standardised features, intercept = mean of log target).
-// Small dense linear algebra, written here so the entry needs no deps.
+// Ridge regression (features standardised first, intercept = mean of the
+// log target). The solver below is a small dense Gauss-Jordan elimination
+// with partial pivoting, written out so the entry needs no dependency.
 // ---------------------------------------------------------------------------
 
 export interface RidgeModel {
@@ -83,64 +90,78 @@ export interface RidgeModel {
   poolMap: Record<string, string>;
 }
 
-function solveLinear(A: number[][], b: number[]): number[] {
+// Solve A x = b by Gauss-Jordan elimination. The pivot is picked among the
+// rows not yet used as a pivot (row index >= column): swapping a finished
+// pivot row back in would reintroduce the non-zeros it already cleared.
+function solveLinearSystem(A: number[][], b: number[]): number[] {
   const n = b.length;
-  const M = A.map((row, i) => [...row, b[i]]);
+  const aug = A.map((row, i) => [...row, b[i]]);
   for (let col = 0; col < n; col++) {
-    // Pivot only among rows not yet used as a pivot (r >= col): swapping a
-    // finished pivot row back in would reintroduce non-zeros it cleared.
-    let piv = col;
+    let pivotRow = col;
     for (let r = col + 1; r < n; r++) {
-      if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+      if (Math.abs(aug[r][col]) > Math.abs(aug[pivotRow][col])) pivotRow = r;
     }
-    const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
-    const div = M[col][col];
-    if (Math.abs(div) < 1e-12) throw new Error("ridge: singular matrix");
+    const held = aug[col];
+    aug[col] = aug[pivotRow];
+    aug[pivotRow] = held;
+    const pivotVal = aug[col][col];
+    if (Math.abs(pivotVal) < 1e-12) throw new Error("ridge: singular matrix");
     for (let r = 0; r < n; r++) {
       if (r === col) continue;
-      const f = M[r][col] / div;
-      for (let c = col; c <= n; c++) M[r][c] -= f * M[col][c];
+      const factor = aug[r][col] / pivotVal;
+      for (let c = col; c <= n; c++) aug[r][c] -= factor * aug[col][c];
     }
   }
-  return M.map((row, i) => row[n] / M[i][i]);
+  return aug.map((row, i) => row[n] / aug[i][i]);
 }
 
-export function ridgeFit(X: number[][], y: number[], lam: number): {
+function columnMean(rows: number[][], j: number): number {
+  let total = 0;
+  for (const row of rows) total += row[j];
+  return total / rows.length;
+}
+
+function columnSd(rows: number[][], j: number, mean: number): number {
+  let total = 0;
+  for (const row of rows) total += (row[j] - mean) ** 2;
+  const spread = Math.sqrt(total / rows.length);
+  return spread === 0 ? 1 : spread;
+}
+
+export function fitRidge(X: number[][], y: number[], lam: number): {
   mu: number[]; sd: number[]; beta: number[]; ymean: number;
 } {
   const n = X.length;
   const d = X[0].length;
-  const mu = Array.from({ length: d }, (_, j) => X.reduce((s, r) => s + r[j], 0) / n);
-  const sd = Array.from({ length: d }, (_, j) => {
-    const v = X.reduce((s, r) => s + (r[j] - mu[j]) ** 2, 0) / n;
-    const s = Math.sqrt(v);
-    return s === 0 ? 1 : s;
-  });
-  const ymean = y.reduce((s, v) => s + v, 0) / n;
-  const A: number[][] = Array.from({ length: d }, () => new Array(d).fill(0));
-  const b: number[] = new Array(d).fill(0);
+  const mu = Array.from({ length: d }, (_, j) => columnMean(X, j));
+  const sd = Array.from({ length: d }, (_, j) => columnSd(X, j, mu[j]));
+  let yTotal = 0;
+  for (const v of y) yTotal += v;
+  const ymean = yTotal / n;
+  const normal: number[][] = Array.from({ length: d }, () => new Array(d).fill(0));
+  const rhs: number[] = new Array(d).fill(0);
   for (let i = 0; i < n; i++) {
-    const xs = X[i].map((v, j) => (v - mu[j]) / sd[j]);
-    const yc = y[i] - ymean;
+    const standardised = X[i].map((v, j) => (v - mu[j]) / sd[j]);
+    const centred = y[i] - ymean;
     for (let a = 0; a < d; a++) {
-      b[a] += xs[a] * yc;
-      for (let c = 0; c < d; c++) A[a][c] += xs[a] * xs[c];
+      rhs[a] += standardised[a] * centred;
+      for (let c = 0; c < d; c++) normal[a][c] += standardised[a] * standardised[c];
     }
   }
-  for (let a = 0; a < d; a++) A[a][a] += lam;
-  return { mu, sd, beta: solveLinear(A, b), ymean };
+  for (let a = 0; a < d; a++) normal[a][a] += lam;
+  return { mu, sd, beta: solveLinearSystem(normal, rhs), ymean };
 }
 
-export function ridgePredict(
+export function predictRidge(
   fit: { mu: number[]; sd: number[]; beta: number[]; ymean: number },
   X: number[][],
 ): number[] {
   return X.map((row) => {
-    let s = fit.ymean;
+    let total = fit.ymean;
     for (let j = 0; j < row.length; j++) {
-      s += ((row[j] - fit.mu[j]) / fit.sd[j]) * fit.beta[j];
+      total += ((row[j] - fit.mu[j]) / fit.sd[j]) * fit.beta[j];
     }
-    return s;
+    return total;
   });
 }
 
@@ -163,20 +184,21 @@ export interface CompSet {
   rawCats: string[];
 }
 
-export function buildComps(protocols: Protocol[]): CompSet {
-  const withValue = protocols.filter((p) => p.mcap_usd !== null);
-  const droppedCat = withValue.filter(
-    (p) => p.category !== null && EXCL_CAT.has(p.category),
+function ratioInRange(p: Protocol): boolean {
+  const ratio = p.mcap_usd! / p.tvl_usd;
+  return ratio >= 0.005 && ratio <= 5;
+}
+
+export function collectComps(protocols: Protocol[]): CompSet {
+  const priced = protocols.filter((p) => p.mcap_usd !== null);
+  const droppedCat = priced.filter(
+    (p) => p.category !== null && EXCLUDED_CATEGORIES.has(p.category),
   ).length;
-  const kept1 = withValue.filter(
-    (p) => !(p.category !== null && EXCL_CAT.has(p.category)),
+  const keptAfterCat = priced.filter(
+    (p) => !(p.category !== null && EXCLUDED_CATEGORIES.has(p.category)),
   );
-  const droppedRatio = kept1.filter(
-    (p) => !(p.mcap_usd! / p.tvl_usd >= 0.005 && p.mcap_usd! / p.tvl_usd <= 5),
-  ).length;
-  const comps = kept1.filter(
-    (p) => p.mcap_usd! / p.tvl_usd >= 0.005 && p.mcap_usd! / p.tvl_usd <= 5,
-  );
+  const droppedRatio = keptAfterCat.filter((p) => !ratioInRange(p)).length;
+  const comps = keptAfterCat.filter(ratioInRange);
   const rawCats = [...new Set(comps.map((p) => p.category ?? "None"))].sort();
   const counts = new Map<string, number>();
   for (const p of comps) {
@@ -189,34 +211,34 @@ export function buildComps(protocols: Protocol[]): CompSet {
   return { comps, droppedCat, droppedRatio, cats, poolMap, rawCats };
 }
 
-/** Features, in order: log10 TVL, log10 age in days, 7-day change
- *  (fraction), log10 chain count, log10 TVL x log10 chain count, then one
- *  dummy per pooled category except the first (reference). The interaction
- *  lets the value of an extra chain grow with size: a big protocol on many
- *  chains is worth more than size plus chains separately. Age stays in the
- *  curve AND in token odds
- *  (it enters the implied value twice: once through the cap curve, once
- *  through the odds — the same as r4). Growth is clamped to [-60%, +120%]
- *  (the house starter's own clamp) and the log features are clamped to the
- *  comps' observed range, so no row is ever priced by extrapolating past
- *  the data that fitted the curve. */
-export function featureRow(
+// Features, in order: log10 TVL, log10 age in days, 7-day change
+// (fraction), log10 chain count, log10 TVL x log10 chain count, then one
+// dummy per pooled category except the first (reference). The interaction
+// lets the value of an extra chain grow with size: a big protocol on many
+// chains is worth more than size plus chains separately. Age stays in the
+// curve AND in token odds
+// (it enters the implied value twice: once through the cap curve, once
+// through the odds — the same as r4). Growth is clamped to [-60%, +120%]
+// (the house starter's own clamp) and the log features are clamped to the
+// comps' observed range, so no row is ever priced by extrapolating past
+// the data that fitted the curve.
+export function rowFeatures(
   p: Protocol, cats: string[], ranges: [number, number][] | null,
   poolMap?: Record<string, string>,
 ): number[] {
-  const age = ageDays(p) ?? 365;
-  const chg = clamp(p.change_7d ?? 0, CHG_LO, CHG_HI) / 100;
+  const age = listedAgeDays(p) ?? 365;
+  const growth = clampTo(p.change_7d ?? 0, GROWTH_FLOOR, GROWTH_CEIL) / 100;
   const logTVL = Math.log10(Math.max(1, p.tvl_usd));
   const logChains = Math.log10(Math.max(1, p.chains.length));
   let vals = [
     logTVL,
     Math.log10(age),
-    chg,
+    growth,
     logChains,
     logTVL * logChains,
   ];
   if (ranges) {
-    vals = vals.map((v, i) => clamp(v, ranges[i][0], ranges[i][1]));
+    vals = vals.map((v, i) => clampTo(v, ranges[i][0], ranges[i][1]));
   }
   const rawCat = p.category ?? "None";
   const cat = poolMap ? (poolMap[rawCat] ?? rawCat) : rawCat;
@@ -224,14 +246,14 @@ export function featureRow(
   return vals;
 }
 
-export function designMatrix(
+export function buildDesignMatrix(
   rows: Protocol[], cats: string[], ranges: [number, number][] | null,
   poolMap?: Record<string, string>,
 ): number[][] {
-  return rows.map((p) => featureRow(p, cats, ranges, poolMap));
+  return rows.map((p) => rowFeatures(p, cats, ranges, poolMap));
 }
 
-export function median(xs: number[]): number {
+export function medianOf(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
   const n = s.length;
   return n % 2 === 1 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
@@ -239,14 +261,14 @@ export function median(xs: number[]): number {
 
 export interface Apes { medApe: number; medFold: number; n: number }
 
-export function apes(predUsd: number[], actualUsd: number[]): Apes {
+export function errorStats(predUsd: number[], actualUsd: number[]): Apes {
   const a: number[] = [];
   const f: number[] = [];
   for (let i = 0; i < predUsd.length; i++) {
     a.push(Math.abs(predUsd[i] - actualUsd[i]) / actualUsd[i]);
     f.push(Math.max(predUsd[i], actualUsd[i]) / Math.min(predUsd[i], actualUsd[i]));
   }
-  return { medApe: median(a) * 100, medFold: median(f), n: predUsd.length };
+  return { medApe: medianOf(a) * 100, medFold: medianOf(f), n: predUsd.length };
 }
 
 export interface Validation {
@@ -266,32 +288,37 @@ export interface Validation {
   catError: { category: string; n: number; medApePct: number }[];
 }
 
-function looPredict(X: number[][], y: number[], lam: number): number[] {
+function looPredictions(X: number[][], y: number[], lam: number): number[] {
   const out: number[] = [];
   for (let i = 0; i < X.length; i++) {
     const Xtr = X.filter((_, j) => j !== i);
     const ytr = y.filter((_, j) => j !== i);
-    const fit = ridgeFit(Xtr, ytr, lam);
-    out.push(ridgePredict(fit, [X[i]])[0]);
+    const fit = fitRidge(Xtr, ytr, lam);
+    out.push(predictRidge(fit, [X[i]])[0]);
   }
   return out;
 }
 
-export function validateModel(
+function meanOf(vs: number[]): number {
+  return vs.reduce((s, v) => s + v, 0) / vs.length;
+}
+
+export function validateCurve(
   comps: Protocol[], cats: string[], ranges: [number, number][],
   poolMap: Record<string, string>, rawCats: string[],
 ): Validation {
-  const X = designMatrix(comps, cats, ranges, poolMap);
+  const X = buildDesignMatrix(comps, cats, ranges, poolMap);
   const y = comps.map((p) => Math.log10(p.mcap_usd!));
   const actual = comps.map((p) => p.mcap_usd!);
-  const fit = ridgeFit(X, y, LAMBDA);
-  const pred = ridgePredict(fit, X);
+  const fit = fitRidge(X, y, RIDGE_LAMBDA);
+  const pred = predictRidge(fit, X);
+  const ymean = meanOf(y);
   const ssRes = pred.reduce((s, v, i) => s + (y[i] - v) ** 2, 0);
-  const ssTot = y.reduce((s, v) => s + (v - y.reduce((a, b) => a + b, 0) / y.length) ** 2, 0);
+  const ssTot = y.reduce((s, v) => s + (v - ymean) ** 2, 0);
   const r2 = 1 - ssRes / ssTot;
 
-  const looLog = looPredict(X, y, LAMBDA);
-  const loo = apes(looLog.map((v) => 10 ** v), actual);
+  const looLog = looPredictions(X, y, RIDGE_LAMBDA);
+  const loo = errorStats(looLog.map((v) => 10 ** v), actual);
 
   // True time-split: fit the comps listed longest ago, test the newest.
   const dated = comps
@@ -300,20 +327,21 @@ export function validateModel(
     .sort((a, b) => (a.p.listed_at! < b.p.listed_at! ? -1 : 1));
   const trIdx = dated.slice(0, 42).map(({ i }) => i);
   const teIdx = dated.slice(-19).map(({ i }) => i);
-  const fitTs = ridgeFit(trIdx.map((i) => X[i]), trIdx.map((i) => y[i]), LAMBDA);
-  const tsPred = ridgePredict(fitTs, teIdx.map((i) => X[i])).map((v) => 10 ** v);
+  const fitTs = fitRidge(trIdx.map((i) => X[i]), trIdx.map((i) => y[i]), RIDGE_LAMBDA);
+  const tsPred = predictRidge(fitTs, teIdx.map((i) => X[i])).map((v) => 10 ** v);
   const ts = {
-    ...apes(tsPred, teIdx.map((i) => actual[i])),
+    ...errorStats(tsPred, teIdx.map((i) => actual[i])),
     trainN: trIdx.length, testN: teIdx.length,
   };
 
   // Walk-forward across three cutoffs.
-  const wf = ["2025-01-01", "2025-06-01", "2026-01-01"].map((cut) => {
+  const cuts = ["2025-01-01", "2025-06-01", "2026-01-01"];
+  const wf = cuts.map((cut) => {
     const tr = dated.filter(({ p }) => p.listed_at! < cut).map(({ i }) => i);
     const te = dated.filter(({ p }) => p.listed_at! >= cut).map(({ i }) => i);
-    const f = ridgeFit(tr.map((i) => X[i]), tr.map((i) => y[i]), LAMBDA);
-    const pr = ridgePredict(f, te.map((i) => X[i])).map((v) => 10 ** v);
-    return { cut, res: apes(pr, te.map((i) => actual[i])) };
+    const f = fitRidge(tr.map((i) => X[i]), tr.map((i) => y[i]), RIDGE_LAMBDA);
+    const pr = predictRidge(f, te.map((i) => X[i])).map((v) => 10 ** v);
+    return { cut, res: errorStats(pr, te.map((i) => actual[i])) };
   });
 
   // Ablation: groups of terms added in order; a group is kept only when it
@@ -350,26 +378,24 @@ export function validateModel(
     [0, 1, 2, 3, ...dummyIdx],
     [0, 1, 2, 3, 4, ...dummyIdx],
   ];
-  const cuts = ["2025-01-01", "2025-06-01", "2026-01-01"];
   const evalSubset = (mat: number[][], idxs: number[]): { loo: Apes; wf: Apes } => {
     const Xk = mat.map((row) => idxs.map((j) => row[j]));
-    const looLogK = looPredict(Xk, y, LAMBDA);
-    const looK = apes(looLogK.map((v) => 10 ** v), actual);
+    const looLogK = looPredictions(Xk, y, RIDGE_LAMBDA);
+    const looK = errorStats(looLogK.map((v) => 10 ** v), actual);
     const perCut = cuts.map((cut) => {
       const tr = dated.filter(({ p }) => p.listed_at! < cut).map(({ i }) => i);
       const te = dated.filter(({ p }) => p.listed_at! >= cut).map(({ i }) => i);
-      const f = ridgeFit(tr.map((i) => Xk[i]), tr.map((i) => y[i]), LAMBDA);
-      const pr = ridgePredict(f, te.map((i) => Xk[i])).map((v) => 10 ** v);
-      return apes(pr, te.map((i) => actual[i]));
+      const f = fitRidge(tr.map((i) => Xk[i]), tr.map((i) => y[i]), RIDGE_LAMBDA);
+      const pr = predictRidge(f, te.map((i) => Xk[i])).map((v) => 10 ** v);
+      return errorStats(pr, te.map((i) => actual[i]));
     });
-    const mean = (vs: number[]) => vs.reduce((s, v) => s + v, 0) / vs.length;
     return {
       loo: looK,
-      wf: { medApe: mean(perCut.map((r) => r.medApe)), medFold: mean(perCut.map((r) => r.medFold)), n: y.length },
+      wf: { medApe: meanOf(perCut.map((r) => r.medApe)), medFold: meanOf(perCut.map((r) => r.medFold)), n: y.length },
     };
   };
   const ablation: Validation["ablation"] = [];
-  const flatMultiple = median(comps.map((p) => p.mcap_usd! / p.tvl_usd));
+  const flatMultiple = medianOf(comps.map((p) => p.mcap_usd! / p.tvl_usd));
   let prevLoo = Infinity;
   let prevWf = Infinity;
   for (let k = 0; k <= 6; k++) {
@@ -377,7 +403,7 @@ export function validateModel(
     let wfK: Apes;
     if (k === 0) {
       const pr = comps.map((p) => flatMultiple * p.tvl_usd);
-      looK = apes(pr, actual);
+      looK = errorStats(pr, actual);
       // Walk-forward for the flat row, measured the same way as every
       // other row: fit the flat multiple on the train comps of each cut
       // only, then score the test comps. (It must NOT copy the LOO
@@ -385,11 +411,10 @@ export function validateModel(
       const perCut = cuts.map((cut) => {
         const tr = dated.filter(({ p }) => p.listed_at! < cut);
         const te = dated.filter(({ p }) => p.listed_at! >= cut);
-        const fm = median(tr.map(({ p }) => p.mcap_usd! / p.tvl_usd));
-        return apes(te.map(({ p }) => fm * p.tvl_usd), te.map(({ p }) => p.mcap_usd!));
+        const fm = medianOf(tr.map(({ p }) => p.mcap_usd! / p.tvl_usd));
+        return errorStats(te.map(({ p }) => fm * p.tvl_usd), te.map(({ p }) => p.mcap_usd!));
       });
-      const mean = (vs: number[]) => vs.reduce((s, v) => s + v, 0) / vs.length;
-      wfK = { medApe: mean(perCut.map((r) => r.medApe)), medFold: mean(perCut.map((r) => r.medFold)), n: y.length };
+      wfK = { medApe: meanOf(perCut.map((r) => r.medApe)), medFold: meanOf(perCut.map((r) => r.medFold)), n: y.length };
     } else {
       ({ loo: looK, wf: wfK } = evalSubset(X, groups[k]));
     }
@@ -401,7 +426,7 @@ export function validateModel(
   // r4's model. Judged against the chosen row's numbers (prevLoo / prevWf
   // hold the last kept row's); a row that does not beat the reference on
   // BOTH tests is marked not kept.
-  const Xunp = designMatrix(comps, rawCats, ranges);
+  const Xunp = buildDesignMatrix(comps, rawCats, ranges);
   const unpDummies = Array.from({ length: rawCats.length - 1 }, (_, j) => 5 + j);
   const unpEval = evalSubset(Xunp, [0, 1, 2, 3, ...unpDummies]);
   ablation.push({
@@ -462,7 +487,7 @@ export function validateModel(
   });
   const catError = [...byCat.entries()]
     .filter(([, v]) => v.length >= 3)
-    .map(([category, v]) => ({ category, n: v.length, medApePct: median(v) * 100 }))
+    .map(([category, v]) => ({ category, n: v.length, medApePct: medianOf(v) * 100 }))
     .sort((a, b) => b.medApePct - a.medApePct);
   return { r2, loo, looPredUsd: looLog.map((v) => 10 ** v), ts, wf, ablation, worst, rangeHonesty, flatMultiple, residQ, catError };
 }
@@ -477,7 +502,7 @@ export interface OddsBucket {
   label: string; lo: number; hi: number; n: number; k: number; odds: number;
 }
 
-export function tokenOdds(protocols: Protocol[]): { buckets: OddsBucket[]; base: number } {
+export function oddsTable(protocols: Protocol[]): { buckets: OddsBucket[]; base: number } {
   const hasToken = (p: Protocol) => p.gecko_id !== null || p.symbol !== null;
   const base = protocols.filter(hasToken).length / protocols.length;
   const defs: [string, number, number][] = [
@@ -490,7 +515,7 @@ export function tokenOdds(protocols: Protocol[]): { buckets: OddsBucket[]; base:
   ];
   const buckets: OddsBucket[] = defs.map(([label, lo, hi]) => {
     const sub = protocols.filter((p) => {
-      const a = ageDays(p);
+      const a = listedAgeDays(p);
       return a !== null && a >= lo && a < hi;
     });
     const k = sub.filter(hasToken).length;
@@ -500,8 +525,8 @@ export function tokenOdds(protocols: Protocol[]): { buckets: OddsBucket[]; base:
   return { buckets, base };
 }
 
-export function oddsFor(p: Protocol, odds: { buckets: OddsBucket[]; base: number }): number {
-  const a = ageDays(p);
+export function oddsOf(p: Protocol, odds: { buckets: OddsBucket[]; base: number }): number {
+  const a = listedAgeDays(p);
   if (a === null) return odds.base;
   const b = odds.buckets.find((bk) => a >= bk.lo && a < bk.hi);
   return b ? b.odds : odds.base;
@@ -525,19 +550,28 @@ const L2_CHAINS = new Set([
   "Starknet", "zkSync", "Mantle", "Fraxtal",
 ]);
 
-export function gasForChain(chain: string): Gas {
-  const c = chain.toLowerCase();
-  if (c.includes("solana")) return { low: 0.001, base: 0.005, high: 0.01 };
-  if (c.includes("bsc") || c.includes("bnb") || c.includes("binance")) {
-    return { low: 0.05, base: 0.1, high: 0.2 };
+// Gas per transaction by chain family, Nov 2026. The first matching rule
+// wins: Solana first, then BSC/BNB, then the L2 set, then Ethereum, then
+// the catch-all for anything else. Each rule sees the lowercased name,
+// except the L2 rule, which tests set membership on the original name
+// (the set holds the names exactly as DefiLlama spells them).
+const GAS_RULES: [(lowered: string, original: string) => boolean, Gas][] = [
+  [(low) => low.includes("solana"), { low: 0.001, base: 0.005, high: 0.01 }],
+  [(low) => low.includes("bsc") || low.includes("bnb") || low.includes("binance"), { low: 0.05, base: 0.1, high: 0.2 }],
+  [(_, orig) => L2_CHAINS.has(orig), { low: 0.02, base: 0.05, high: 0.1 }],
+  [(low) => low.includes("ethereum"), { low: 1, base: 3, high: 5 }],
+];
+
+export function gasPrices(chain: string): Gas {
+  const lowered = chain.toLowerCase();
+  for (const [test, gas] of GAS_RULES) {
+    if (test(lowered, chain)) return gas;
   }
-  if (L2_CHAINS.has(chain)) return { low: 0.02, base: 0.05, high: 0.1 };
-  if (c.includes("ethereum")) return { low: 1, base: 3, high: 5 };
   return { low: 0.05, base: 0.2, high: 0.5 };
 }
 
-export function cheapestChain(p: Protocol): string {
-  return [...p.chains].sort((a, b) => gasForChain(a).base - gasForChain(b).base)[0] ??
+export function cheapestGasChain(p: Protocol): string {
+  return [...p.chains].sort((a, b) => gasPrices(a).base - gasPrices(b).base)[0] ??
     "Ethereum";
 }
 
@@ -559,22 +593,24 @@ const ACTION_VERB: Record<string, string> = {
   "Prediction Market": "take a position in an open market",
 };
 
-export function actionVerb(p: Protocol): string {
+export function depositVerb(p: Protocol): string {
   return ACTION_VERB[p.category ?? ""] ?? "deposit into the protocol's main product";
 }
+
+const RISK_BY_CATEGORY: Record<string, string> = {
+  "Lending": "Risk: smart-contract risk plus liquidation risk if the collateral falls.",
+  "Dexs": "Risk: impermanent loss plus smart-contract risk.",
+  "RWA": "Risk: issuer and custody risk on top of smart-contract risk.",
+  "Derivatives": "Risk: leverage can wipe the position; smart-contract risk on top.",
+  "CDP": "Risk: liquidation risk if the collateral falls sharply.",
+};
 
 function riskLine(p: Protocol): string {
   if (p.chains.length > 1) {
     return "Risk: activity on several chains from one wallet can trigger sybil filters; keep one wallet per chain.";
   }
-  switch (p.category) {
-    case "Lending": return "Risk: smart-contract risk plus liquidation risk if the collateral falls.";
-    case "Dexs": return "Risk: impermanent loss plus smart-contract risk.";
-    case "RWA": return "Risk: issuer and custody risk on top of smart-contract risk.";
-    case "Derivatives": return "Risk: leverage can wipe the position; smart-contract risk on top.";
-    case "CDP": return "Risk: liquidation risk if the collateral falls sharply.";
-    default: return "Risk: smart-contract risk; the position can lose value while it is held.";
-  }
+  return RISK_BY_CATEGORY[p.category ?? ""] ??
+    "Risk: smart-contract risk; the position can lose value while it is held.";
 }
 
 export type Verdict = "FARM" | "MARGINAL" | "THIN" | "SKIP";
@@ -587,12 +623,12 @@ export interface FarmPlan {
   deposit: number;
 }
 
-export function farmPlan(
+export function planFarm(
   p: Protocol, implied: number, opts: { deposit?: number } = {},
 ): FarmPlan {
-  const deposit = opts.deposit ?? PLAN_DEPOSIT;
-  const chain = cheapestChain(p);
-  const gas = gasForChain(chain);
+  const deposit = opts.deposit ?? STANDARD_DEPOSIT;
+  const chain = cheapestGasChain(p);
+  const gas = gasPrices(chain);
   // Five transactions on the cheapest chain: fund, main action, exit test
   // out, exit test back in, claim.
   const gasLow = 5 * gas.low;
@@ -614,7 +650,7 @@ export function farmPlan(
   const breakeven = (costBase * p.tvl_usd) / (0.1 * deposit);
   let verdict: Verdict =
     evLow > 0 ? "FARM" : ev > 0 ? "MARGINAL" : evHigh > 0 ? "THIN" : "SKIP";
-  const age = ageDays(p);
+  const age = listedAgeDays(p);
   if (verdict === "FARM" && (age === null || age < 90)) verdict = "MARGINAL";
   if ((verdict === "FARM" || verdict === "MARGINAL") && (p.change_7d ?? 0) < -30) {
     verdict = "THIN";
@@ -624,11 +660,11 @@ export function farmPlan(
   // Same formatter as the dashboard's EV line (fmtSigned): one formatter
   // for one number everywhere, so the headline and the page can never
   // disagree by a trailing zero.
-  const fmt$ = fmtSigned;
+  const fmt$ = usdSigned;
   const steps: string[] = [
     `EV ${fmt$(ev)} (range ${fmt$(evLow)} to ${fmt$(evHigh)}) per $${deposit} capital, ${hours.toFixed(2)} hours, net of ${fmt$(gasBase)} gas — pays for itself if the token lists at $${Math.round(breakeven).toLocaleString("en-US")} or more. Verdict: ${verdict}. Implied value $${Math.round(implied).toLocaleString("en-US")} on TVL $${Math.round(p.tvl_usd).toLocaleString("en-US")}, 7-day change ${chg}.`,
     `Use a fresh wallet for ${p.name}; keep the seed phrase offline. Fund it with $${deposit} plus about ${fmt$(gasBase)} of ${chain} gas (Nov 2026: ${fmt$(gas.low)} to ${fmt$(gas.high)} per transaction). Time: 5 minutes.`,
-    `${cap1(actionVerb(p))} on ${chain} with the full $${deposit}. Snapshot data: ${p.name} holds $${Math.round(p.tvl_usd).toLocaleString("en-US")} TVL across ${p.chains.length} chain${p.chains.length > 1 ? "s" : ""}, listed ${age === null ? "on an unreported date" : age + " days ago"}, 7-day change ${chg}. Cost: about ${fmt$(gasBase)} of gas. Time: 15 minutes.`,
+    `${capFirst(depositVerb(p))} on ${chain} with the full $${deposit}. Snapshot data: ${p.name} holds $${Math.round(p.tvl_usd).toLocaleString("en-US")} TVL across ${p.chains.length} chain${p.chains.length > 1 ? "s" : ""}, listed ${age === null ? "on an unreported date" : age + " days ago"}, 7-day change ${chg}. Cost: about ${fmt$(gasBase)} of gas. Time: 15 minutes.`,
     `Two weeks later, test the exit path for ${p.name} on ${chain}: withdraw $50 of the position, then re-deposit it the same day and log both transaction hashes. The round trip costs about ${fmt$(2 * gasBase)} of gas on ${chain}; if the withdrawal fails or takes more than a day, stop here and do not add more capital. Time: 10 minutes.`,
     `Hold the position for at least ${holdDays} days. ${p.name} has run ${age === null ? "long enough" : age + " days"} with no token recorded, so ${holdDays} days is enough to register the activity. The $${deposit} stays in the position. Time: ${holdDays} days.`,
     `Claim any rewards only from the link ${p.name} itself publishes, then write the wallet, the dates and every transaction hash in a farm log. Costs priced Nov 2026; check the protocol's own docs first. ${riskLine(p)} Cost: about ${fmt$(gasBase)} of gas. Time: 15 minutes.`,
@@ -638,7 +674,7 @@ export function farmPlan(
   };
 }
 
-function cap1(s: string): string {
+function capFirst(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
@@ -646,17 +682,17 @@ function cap1(s: string): string {
 // Board + ledger.
 // ---------------------------------------------------------------------------
 
-/** Fit the full model on the comps: feature ranges (for clamping), then ridge. */
-export function fitModel(compSet: CompSet): RidgeModel {
-  const raw = designMatrix(compSet.comps, compSet.cats, null, compSet.poolMap);
+// Fit the full model on the comps: feature ranges (for clamping), then ridge.
+export function trainModel(compSet: CompSet): RidgeModel {
+  const raw = buildDesignMatrix(compSet.comps, compSet.cats, null, compSet.poolMap);
   const ranges: [number, number][] = [0, 1, 2, 3, 4].map((i) => {
     const col = raw.map((r) => r[i]);
     return [Math.min(...col), Math.max(...col)] as [number, number];
   });
-  const X = designMatrix(compSet.comps, compSet.cats, ranges, compSet.poolMap);
+  const X = buildDesignMatrix(compSet.comps, compSet.cats, ranges, compSet.poolMap);
   const y = compSet.comps.map((p) => Math.log10(p.mcap_usd!));
-  const fit = ridgeFit(X, y, LAMBDA);
-  return { ...fit, lam: LAMBDA, cats: compSet.cats, ranges, poolMap: compSet.poolMap };
+  const fit = fitRidge(X, y, RIDGE_LAMBDA);
+  return { ...fit, lam: RIDGE_LAMBDA, cats: compSet.cats, ranges, poolMap: compSet.poolMap };
 }
 
 export interface BoardRow {
@@ -684,24 +720,26 @@ export interface BoardRow {
 
 export interface LedgerGroup { label: string; n: number; note: string }
 
-export function buildBoard(
+export function assembleBoard(
   snap: Snapshot, model: RidgeModel, odds: { buckets: OddsBucket[]; base: number },
   residQ: { q10: number; q25: number; q75: number; q90: number },
 ): { rows: BoardRow[]; ledger: LedgerGroup[]; eligibleN: number; forcedWatchlist: number } {
-  const eligible = snap.protocols.filter(isEligible);
-  const X = designMatrix(eligible, model.cats, model.ranges, model.poolMap);
-  const predLog = ridgePredict(
+  const eligible = snap.protocols.filter(isLaunchCandidate);
+  const X = buildDesignMatrix(eligible, model.cats, model.ranges, model.poolMap);
+  const predLog = predictRidge(
     { mu: model.mu, sd: model.sd, beta: model.beta, ymean: model.ymean }, X,
   );
   const cand: { p: Protocol; valueIf: number; odds: number; implied: number }[] =
     eligible.map((p, i) => {
       const valueIf = Math.min(10 ** predLog[i], 5 * p.tvl_usd);
-      const o = oddsFor(p, odds);
+      const o = oddsOf(p, odds);
       return { p, valueIf, odds: o, implied: Math.round(valueIf * o) };
     });
-  cand.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd);
+  const byImplied = (a: { implied: number; p: Protocol }, b: { implied: number; p: Protocol }) =>
+    b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd;
+  cand.sort(byImplied);
   const watchlist = new Set(snap.watchlist);
-  let rows = cand.slice(0, BOARD_N);
+  let rows = cand.slice(0, BOARD_ROWS);
   const inBoard = new Set(rows.map((r) => r.p.slug));
   let forced = 0;
   for (const slug of snap.watchlist) {
@@ -714,7 +752,7 @@ export function buildBoard(
       }
     }
   }
-  rows.sort((a, b) => b.implied - a.implied || b.p.tvl_usd - a.p.tvl_usd);
+  rows.sort(byImplied);
 
   // Predictive bands per board row: the row's log prediction plus the
   // leave-one-out residual quantiles (P10–P90), scaled by token odds and
@@ -730,7 +768,7 @@ export function buildBoard(
   });
 
   const boardRows: BoardRow[] = rowsWithBands.map((r, i) => {
-    const plan = farmPlan(r.p, r.implied);
+    const plan = planFarm(r.p, r.implied);
     return {
       slug: r.p.slug,
       name: r.p.name,
@@ -741,7 +779,7 @@ export function buildBoard(
       chains: r.p.chains,
       tvl: r.p.tvl_usd,
       chg7d: r.p.change_7d,
-      age: ageDays(r.p),
+      age: listedAgeDays(r.p),
       odds: r.odds,
       valueIf: Math.round(r.valueIf),
       bandLow: r.bandLow,
@@ -759,7 +797,7 @@ export function buildBoard(
   const boardSlugs = new Set(boardRows.map((r) => r.slug));
   const hasToken = (p: Protocol) => p.gecko_id !== null || p.symbol !== null;
   const compSlugs = new Set(
-    buildComps(snap.protocols).comps.map((p) => p.slug),
+    collectComps(snap.protocols).comps.map((p) => p.slug),
   );
   const groups: LedgerGroup[] = [
     { label: "Ranked on the board", n: boardRows.length, note: "pre-token, ranked by implied value" },
@@ -783,12 +821,12 @@ export function buildBoard(
     },
     {
       label: "No token, excluded category",
-      n: snap.protocols.filter((p) => !hasToken(p) && p.category !== null && EXCL_CAT.has(p.category)).length,
+      n: snap.protocols.filter((p) => !hasToken(p) && p.category !== null && EXCLUDED_CATEGORIES.has(p.category)).length,
       note: "exchange, bridge or staking product",
     },
     {
       label: "No token, versioned or wrapped",
-      n: snap.protocols.filter((p) => !hasToken(p) && !(p.category !== null && EXCL_CAT.has(p.category)) && isVersionedOrWrapped(p.name)).length,
+      n: snap.protocols.filter((p) => !hasToken(p) && !(p.category !== null && EXCLUDED_CATEGORIES.has(p.category)) && looksVersionedOrWrapped(p.name)).length,
       note: "a versioned release or a wrapped/staked variant",
     },
   ];
@@ -803,19 +841,19 @@ export function buildBoard(
 // Formatting helpers shared by the note, the dashboard and the page.
 // ---------------------------------------------------------------------------
 
-export function fmtUsd(v: number): string {
+export function usdShort(v: number): string {
   if (v >= 1e9) return "$" + (v / 1e9).toFixed(2) + "B";
   if (v >= 1e6) return "$" + (v / 1e6).toFixed(1) + "M";
   if (v >= 1e3) return "$" + (v / 1e3).toFixed(1) + "K";
   return "$" + v.toFixed(0);
 }
 
-export function fmtSigned(v: number): string {
+export function usdSigned(v: number): string {
   const a = Math.abs(v);
   const s = a >= 100 ? a.toFixed(0) : a >= 10 ? a.toFixed(1) : a.toFixed(2);
   return (v < 0 ? "-$" : "$") + s;
 }
 
-export function fmtPct(v: number, digits = 1): string {
+export function pctShort(v: number, digits = 1): string {
   return (v * 100).toFixed(digits) + "%";
 }
