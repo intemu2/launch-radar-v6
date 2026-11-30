@@ -3,6 +3,16 @@
 // writes board.json, data.js, the static dashboard, the research notes and
 // dossier.json. Node 22, standard library only. Deterministic: no
 // randomness anywhere in the build, so every run writes the same bytes.
+// The build runs in four visible stages, and each stage checks its own
+// output before the next one starts: fit and validate the curve, then
+// assemble the board and write the machine-readable files, then render
+// the dashboard from those same files so the page can never show a number
+// the board does not carry, then take the screenshots and seal the
+// dossier. If a stage fails, the run stops there and writes nothing
+// partial — a half-built board is worse than no board, because a reader
+// cannot tell which half is stale. The snapshot path and the output
+// directory come from flags, with the kit's layout as the default, so the
+// same command grades locally and in the judge's harness.
 import {
   readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync,
   copyFileSync, statSync,

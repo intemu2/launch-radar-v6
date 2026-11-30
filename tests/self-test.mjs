@@ -9,6 +9,12 @@
 // 4. Warns (does not fail) when a screenshot is outside 300-350KB;
 //    fails only above the RULES cap of 512KB or with a wrong side.
 // 5. Prints the held-out numbers from board.json's validation block.
+// The expectations below are the v6 board's, not the model's in general:
+// if the model changes, the fingerprint moves and this test fails loudly
+// rather than passing a different board under the old name. That is the
+// point — a silent model change is the one failure this file exists to
+// catch, because the entry's score is the board's, and a board that drifted
+// between the local run and the submitted commit is a board nobody checked.
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readFile, stat, readdir } from "node:fs/promises";

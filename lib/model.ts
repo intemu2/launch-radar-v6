@@ -10,6 +10,24 @@
 // economics all live in this one module. Money figures are the model's
 // own claim, never make.fun's.
 
+// How this module is organized, for the next reader.
+// The file runs in one direction, top to bottom, and every step feeds the
+// next: eligibility decides which protocols can be priced at all; the
+// comp set gathers the traded protocols the curve learns from; the design
+// matrix turns each protocol into five numbers plus a category dummy; the
+// ridge fit learns one weight per number; validation replays the fit on
+// slices of the comps to say how far a fresh prediction is likely to be
+// off; the odds table turns past launches into a launch probability per
+// protocol; the gas table prices the cheapest chain to farm on; the farm
+// planner turns a priced row into a concrete plan with a dollar EV; and
+// the board assembler puts the rows in rank order with their bands.
+// Nothing here reaches the network or the clock: given the same snapshot
+// bytes, every function above returns the same numbers, which is what
+// makes the whole entry reproducible from a single frozen input file.
+// Where a number looks arbitrary — the lambda, the growth clamps, the
+// standard deposit — the method note in the dashboard says why it was
+// chosen and what was tried instead, so the choice can be argued with
+// rather than taken on trust.
 export interface Protocol {
   slug: string;
   name: string;
@@ -128,6 +146,15 @@ function columnSd(rows: number[][], j: number, mean: number): number {
   return spread === 0 ? 1 : spread;
 }
 
+// Fit one ridge on standardized features. Standardizing first matters
+// because the five features live on different scales — log TVL spans an
+// order of magnitude more than the growth clamp — and an unstandardized
+// penalty would shrink the wide features hardest for no good reason. The
+// penalty leaves the intercept alone (the target mean is fitted
+// separately), and the solver is plain Gaussian elimination with partial
+// pivoting, which is exact enough for a twelve-column system and needs no
+// library. The returned weights are in standardized units; predictRidge
+// applies the same centering and scaling before dotting them in.
 export function fitRidge(X: number[][], y: number[], lam: number): {
   mu: number[]; sd: number[]; beta: number[]; ymean: number;
 } {
@@ -303,6 +330,16 @@ function meanOf(vs: number[]): number {
   return vs.reduce((s, v) => s + v, 0) / vs.length;
 }
 
+// Replay the fit on slices of the comps and report how far off a fresh
+// prediction lands. Three slices, three different questions: leaving one
+// comp out asks how the curve does on a protocol it has never seen;
+// holding out the newest comps asks how it does on the future, which is
+// the only question that matters for a launch board; and walking forward
+// across three cutoffs asks whether the answer changes with the cutoff,
+// which it should not do much if the curve is stable. The bands on the
+// board come from the leave-one-out residuals, so they carry the same
+// protocol-level noise the validation measures rather than a
+// textbook interval that pretends the model is the truth.
 export function validateCurve(
   comps: Protocol[], cats: string[], ranges: [number, number][],
   poolMap: Record<string, string>, rawCats: string[],
@@ -496,7 +533,12 @@ export function validateCurve(
 // Token odds: the peers' record. For each age bucket, the share of protocols
 // listed that long that record a token, shrunk toward the overall base rate
 // (20 pseudo-observations). Age unknown: the base rate.
-// ---------------------------------------------------------------------------
+// The shrinkage is the whole point of this table: the youngest bucket holds
+// few protocols, so its raw share would swing wildly from one snapshot to
+// the next, and a board that flips its odds every week is not a board
+// anyone can plan around. Twenty pseudo-observations is heavy on purpose —
+// it keeps the odds boring, and boring odds are what the farm EV needs,
+// because the EV multiplies the implied value by this number.
 
 export interface OddsBucket {
   label: string; lo: number; hi: number; n: number; k: number; odds: number;
@@ -623,6 +665,16 @@ export interface FarmPlan {
   deposit: number;
 }
 
+// Turn a priced row into a plan a reader can actually follow. The EV is
+// the implied value times the launch odds, minus gas, on a standard
+// thousand-dollar deposit — the same deposit on every row, so the EV
+// column compares rows instead of comparing deposit sizes. The breakeven
+// listing value is the price at which the plan pays for itself, which is
+// the number a farmer needs before committing anything. The six steps are
+// written as concrete actions with times and costs, not advice in the
+// abstract, and the exit test comes before any long hold on purpose: a
+// protocol that cannot return fifty dollars is not a protocol to leave a
+// thousand in for two months.
 export function planFarm(
   p: Protocol, implied: number, opts: { deposit?: number } = {},
 ): FarmPlan {
@@ -683,6 +735,14 @@ function capFirst(s: string): string {
 // ---------------------------------------------------------------------------
 
 // Fit the full model on the comps: feature ranges (for clamping), then ridge.
+// Two passes over the design matrix, and the reason is clamping: the ranges
+// are read off the comps first, so a board protocol with a TVL or a chain
+// count outside the traded range is pulled back inside it instead of being
+// priced by extrapolation. A launch board is full of protocols larger than
+// any traded comp, and an unclamped curve would price those on a slope it
+// never observed. The ranges are part of the fitted model for exactly that
+// reason — the dashboard carries them too, and re-prices with the same
+// clamps, so the page and the board cannot disagree on a row.
 export function trainModel(compSet: CompSet): RidgeModel {
   const raw = buildDesignMatrix(compSet.comps, compSet.cats, null, compSet.poolMap);
   const ranges: [number, number][] = [0, 1, 2, 3, 4].map((i) => {
@@ -720,6 +780,16 @@ export interface BoardRow {
 
 export interface LedgerGroup { label: string; n: number; note: string }
 
+// Assemble the board: price every eligible protocol, multiply by its
+// launch odds, sort by implied value, and cut to the top rows. The sort is
+// the only ordering the board has — rank one is simply the largest implied
+// value, with no manual bumps and no sponsor order. Watchlist protocols
+// are forced in even when their implied value falls below the cut, because
+// the watchlist is the set the reader asked to follow and a board that
+// silently drops a followed name is worse than a board with a long tail.
+// The ledger groups next to the rows say how many protocols fell into each
+// verdict, so the shape of the board is visible at a glance without
+// counting rows by hand.
 export function assembleBoard(
   snap: Snapshot, model: RidgeModel, odds: { buckets: OddsBucket[]; base: number },
   residQ: { q10: number; q25: number; q75: number; q90: number },

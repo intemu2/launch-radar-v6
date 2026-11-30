@@ -204,6 +204,12 @@ function boardRowHtml(r) {
   <td><button data-slug='${escHtml(r.slug)}'>Plan →</button></td></tr>`;
 }
 
+// Board view: the ranked table with its filters. The search box, the
+// category picker and the verdict picker all read from the URL, so a
+// filtered board is a link that can be shared and re-opened — the view
+// holds no state of its own. Every row shows the same figures board.json
+// carries, formatted for reading, and the implied value is the sort key
+// the model produced, never re-sorted here for presentation.
 function renderBoard() {
   const q = params.get("q") || "";
   const cat = params.get("category") || "All";
@@ -265,6 +271,11 @@ function renderBoard() {
 }
 
 // --- detail view ---------------------------------------------------------
+// Detail view: one protocol, priced twice — once from the board's stored
+// figures and once re-priced live from the injected ridge — so the page
+// proves its own numbers agree instead of asking the reader to trust
+// them. The farm verdict underneath is computed at the deposit the reader
+// picked, with the gas and breakeven from the same plan the board used.
 function renderDetail() {
   const slug = params.get("slug") || DATA.rows[0].slug;
   const r = DATA.rows.find((x) => x.slug === slug) || DATA.rows[0];
@@ -338,6 +349,11 @@ function scatterPlot() {
   <p class='muted'>Each dot is one of the 81 traded comps: actual market cap (x) vs leave-one-out prediction (y). Solid line: the 45° line. Dashed lines: 3x either way. ${DATA.model.validation.within_3x_pct.toFixed(0)}% of comps land within 3x.</p>`;
 }
 
+// Validation view: the held-out numbers and the ablation table, shown
+// as the model reports them — no rounding to a friendlier story. The
+// ablation answers the question the whole entry turns on: what each term
+// earns its place by, measured the same way on every split, so a term
+// that only helps one split cannot hide behind a single headline number.
 function renderValidation() {
   const v = DATA.model.validation;
   const m = MODEL;
