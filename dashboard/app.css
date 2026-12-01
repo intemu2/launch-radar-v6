@@ -4,10 +4,17 @@
    the dominant element, the model-proof strip is one short row above it,
    and the validation view is dense on purpose so the ablation table, the
    worst misses, the scatter and the formula fit one frame. Nothing here
-   fetches anything; the page is a reader for data.js. */
+   fetches anything; the page is a reader for data.js.
+   Reading guide: base and page frame first, then header, KPI cards,
+   ledger strip and model-proof strip in the order they appear on the
+   board view, then the board controls and table, then the chips and band
+   bar, then the cards used by the detail and validation views, and the
+   dense-validation overrides last. */
 
 /* Base: border-box everywhere, dark canvas, system text. */
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+}
 
 body {
   margin: 0;
@@ -16,13 +23,33 @@ body {
   font: 13px/1.45 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
-a { color: #2dd4bf; }
-h1 { font-size: 22px; margin: 0; }
-h2 { font-size: 15px; margin: 14px 0 6px; color: #e6edf3; }
-h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
+a {
+  color: #2dd4bf;
+}
+
+h1 {
+  font-size: 22px;
+  margin: 0;
+}
+
+h2 {
+  font-size: 15px;
+  margin: 14px 0 6px;
+  color: #e6edf3;
+}
+
+h3 {
+  font-size: 13px;
+  margin: 12px 0 4px;
+  color: #e6edf3;
+}
 
 /* Page frame: centred column, generous bottom padding for screenshots. */
-.wrap { max-width: 1360px; margin: 0 auto; padding: 12px 16px 24px; }
+.wrap {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 12px 16px 24px;
+}
 
 /* Header: title left, model note right, one hairline below. */
 .head {
@@ -33,17 +60,49 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   border-bottom: 1px solid #1e293b;
   padding-bottom: 8px;
 }
-.head .sub { color: #8b9bb4; font-size: 12px; margin-top: 2px; }
+
+.head .sub {
+  color: #8b9bb4;
+  font-size: 12px;
+  margin-top: 2px;
+}
 
 /* Green checks line under the header: the board's self-audit, in words. */
-.checks { color: #4ade80; font-size: 12px; margin: 4px 0 0; }
-.checks b { color: #4ade80; }
+.checks {
+  color: #4ade80;
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
+.checks b {
+  color: #4ade80;
+}
 
 /* KPI cards under the header: six across, one line each. */
-.kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 8px 0; }
-.kpi { background: #111827; border: 1px solid #1e293b; border-radius: 8px; padding: 4px 10px; }
-.kpi b { display: block; font-size: 17px; color: #f8fafc; }
-.kpi span { color: #8b9bb4; font-size: 11px; }
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.kpi {
+  background: #111827;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+
+.kpi b {
+  display: block;
+  font-size: 17px;
+  color: #f8fafc;
+}
+
+.kpi span {
+  color: #8b9bb4;
+  font-size: 11px;
+}
 
 /* Ledger strip: every snapshot protocol in exactly one group. */
 .ledger {
@@ -54,8 +113,19 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   font-size: 11px;
   color: #cbd5e1;
 }
-.ledger .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 4px; }
-.ledger .bar i { display: block; height: 8px; }
+
+.ledger .bar {
+  display: flex;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.ledger .bar i {
+  display: block;
+  height: 8px;
+}
 
 /* Model-proof strip (board view only): the fitted formula, the honest
    out-of-sample range and a mini scatter, so the first screenshot already
@@ -71,8 +141,18 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   padding: 5px 10px;
   margin: 6px 0;
 }
-.modelstrip .ms-label { color: #8b9bb4; font-size: 11px; margin-bottom: 1px; }
-.modelstrip .ms-formula { flex: 1; min-width: 0; }
+
+.modelstrip .ms-label {
+  color: #8b9bb4;
+  font-size: 11px;
+  margin-bottom: 1px;
+}
+
+.modelstrip .ms-formula {
+  flex: 1;
+  min-width: 0;
+}
+
 .modelstrip .ms-formula code {
   display: block;
   font-family: ui-monospace, Menlo, Consolas, monospace;
@@ -81,6 +161,7 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   color: #dbe4ee;
   white-space: nowrap;
 }
+
 .modelstrip .ms-valid {
   flex: 0 0 300px;
   border-left: 1px solid #1e293b;
@@ -88,7 +169,11 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   font-size: 11px;
   line-height: 1.45;
 }
-.modelstrip .ms-valid b { color: #f8fafc; }
+
+.modelstrip .ms-valid b {
+  color: #f8fafc;
+}
+
 .modelstrip .ms-scatter {
   flex: 0 0 200px;
   border-left: 1px solid #1e293b;
@@ -98,7 +183,14 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
 }
 
 /* Board controls: search, filters, sort, deposit buttons. */
-.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 0;
+}
+
 .controls select {
   background: #111827;
   color: #dbe4ee;
@@ -107,6 +199,7 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   padding: 5px 7px;
   font-size: 12px;
 }
+
 .controls input {
   background: #111827;
   color: #dbe4ee;
@@ -115,6 +208,7 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   padding: 5px 7px;
   font-size: 12px;
 }
+
 .controls button {
   background: #111827;
   color: #dbe4ee;
@@ -124,11 +218,26 @@ h3 { font-size: 13px; margin: 12px 0 4px; color: #e6edf3; }
   font-size: 12px;
   cursor: pointer;
 }
-.controls button.on { background: #134e4a; border-color: #2dd4bf; color: #99f6e4; }
-.count { color: #8b9bb4; font-size: 12px; margin-left: auto; }
+
+.controls button.on {
+  background: #134e4a;
+  border-color: #2dd4bf;
+  color: #99f6e4;
+}
+
+.count {
+  color: #8b9bb4;
+  font-size: 12px;
+  margin-left: auto;
+}
 
 /* Board table: tabular numbers, tight rows, hover highlight. */
-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
 th {
   text-align: left;
   color: #8b9bb4;
@@ -137,11 +246,32 @@ th {
   border-bottom: 1px solid #1e293b;
   white-space: nowrap;
 }
-td { padding: 2px 8px; border-bottom: 1px solid #111827; vertical-align: top; }
-tr:hover td { background: #0f172a; }
-.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.name { color: #f8fafc; font-weight: 600; }
-.meta { color: #8b9bb4; font-size: 11px; }
+
+td {
+  padding: 2px 8px;
+  border-bottom: 1px solid #111827;
+  vertical-align: top;
+}
+
+tr:hover td {
+  background: #0f172a;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.name {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.meta {
+  color: #8b9bb4;
+  font-size: 11px;
+}
 
 /* Watchlist tag and verdict chips. */
 .tag {
@@ -153,41 +283,161 @@ tr:hover td { background: #0f172a; }
   color: #cbd5e1;
   margin-left: 4px;
 }
-.tag.wl { border-color: #2dd4bf; color: #5eead4; }
-.chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 4px; }
-.chip.FARM { background: #14532d; color: #86efac; }
-.chip.MARGINAL { background: #713f12; color: #fde68a; }
-.chip.THIN { background: #1e3a5f; color: #93c5fd; }
-.chip.SKIP { background: #1f2937; color: #9ca3af; }
+
+.tag.wl {
+  border-color: #2dd4bf;
+  color: #5eead4;
+}
+
+.chip {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.chip.FARM {
+  background: #14532d;
+  color: #86efac;
+}
+
+.chip.MARGINAL {
+  background: #713f12;
+  color: #fde68a;
+}
+
+.chip.THIN {
+  background: #1e3a5f;
+  color: #93c5fd;
+}
+
+.chip.SKIP {
+  background: #1f2937;
+  color: #9ca3af;
+}
 
 /* P10–P90 band bar inside the implied-value cell. */
-.band { position: relative; height: 8px; background: #1e293b; border-radius: 3px; min-width: 90px; margin-top: 2px; }
-.band i { position: absolute; top: 0; bottom: 0; background: #2dd4bf; border-radius: 3px; opacity: 0.85; }
-.band em { position: absolute; top: -2px; width: 2px; height: 10px; background: #f8fafc; }
+.band {
+  position: relative;
+  height: 8px;
+  background: #1e293b;
+  border-radius: 3px;
+  min-width: 90px;
+  margin-top: 2px;
+}
+
+.band i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: #2dd4bf;
+  border-radius: 3px;
+  opacity: 0.85;
+}
+
+.band em {
+  position: absolute;
+  top: -2px;
+  width: 2px;
+  height: 10px;
+  background: #f8fafc;
+}
 
 /* Cards on the detail and validation views. */
-.card { background: #111827; border: 1px solid #1e293b; border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
-.card p { margin: 6px 0; }
-.muted { color: #8b9bb4; font-size: 12px; }
-.evline { font-size: 20px; color: #f8fafc; }
-.evline b { color: #5eead4; }
-.imp { font-size: 16px; }
-ol.steps { margin: 8px 0; padding-left: 20px; }
-ol.steps li { margin: 7px 0; }
+.card {
+  background: #111827;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin: 10px 0;
+}
+
+.card p {
+  margin: 6px 0;
+}
+
+.muted {
+  color: #8b9bb4;
+  font-size: 12px;
+}
+
+.evline {
+  font-size: 20px;
+  color: #f8fafc;
+}
+
+.evline b {
+  color: #5eead4;
+}
+
+.imp {
+  font-size: 16px;
+}
+
+ol.steps {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+
+ol.steps li {
+  margin: 7px 0;
+}
 
 /* Two-column layout on the validation view. */
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.grid2 .card { margin: 0; }
-table.mini td { padding: 4px 8px; }
-table.mini th { padding: 4px 8px; }
+.grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
 
-code { background: #0f172a; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
-pre { background: #0f172a; padding: 10px; border-radius: 8px; overflow: auto; font-size: 12px; }
+.grid2 .card {
+  margin: 0;
+}
+
+table.mini td {
+  padding: 4px 8px;
+}
+
+table.mini th {
+  padding: 4px 8px;
+}
+
+code {
+  background: #0f172a;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+pre {
+  background: #0f172a;
+  padding: 10px;
+  border-radius: 8px;
+  overflow: auto;
+  font-size: 12px;
+}
 
 /* Validation view is dense on purpose: ablation (6 rows) + worst misses
    (3 rows) must fit a 1440x900 frame with the scatter and the formula. */
-.valid { padding-top: 8px; padding-bottom: 10px; }
-.valid .card { padding: 6px 10px; margin: 5px 0; }
-.valid h2 { margin: 8px 0 4px; }
-.valid h3 { margin: 6px 0 3px; }
-.valid .grid2 { gap: 8px; }
+.valid {
+  padding-top: 8px;
+  padding-bottom: 10px;
+}
+
+.valid .card {
+  padding: 6px 10px;
+  margin: 5px 0;
+}
+
+.valid h2 {
+  margin: 8px 0 4px;
+}
+
+.valid h3 {
+  margin: 6px 0 3px;
+}
+
+.valid .grid2 {
+  gap: 8px;
+}

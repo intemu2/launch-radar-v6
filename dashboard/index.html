@@ -2,7 +2,10 @@
 <!-- Token Launch Radar — dashboard shell.
      All data lives in data.js next to this page; app.js renders the board,
      detail and validation views from it. The page makes no network
-     requests, so the numbers on screen are the numbers in board.json. -->
+     requests, so the numbers on screen are the numbers in board.json.
+     The two scripts load in order: data.js first, so RADAR_DATA exists
+     before app.js reads it; app.js second, so it can render into #app
+     as soon as it runs. The stylesheet is app.css in this same folder. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">

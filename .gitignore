@@ -1,1 +1,5 @@
-# out/ — build output, never committed
+# Build output, never committed: main.ts writes board.json, data.js,
+# the generated dashboard and dossier.json into out/ on every run.
+# Nothing in out/ is a deliverable — the repo holds the program, and
+# the build output is reproducible from the snapshot alone.
+out/

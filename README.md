@@ -4,15 +4,15 @@
 [![Rank](https://make.fun/badge/token-radar-01/intemu2/launch-radar-v6/rank.svg)](https://make.fun/c/token-radar-01)
 [![Reward](https://make.fun/badge/token-radar-01/intemu2/launch-radar-v6/reward.svg)](https://make.fun/c/token-radar-01)
 
-This is a revision of the token-radar-01 entry on make.fun. One ridge
+This entry revises the token-radar-01 entry on make.fun. A single ridge
 curve, fitted on the 81 traded comps in the frozen DefiLlama snapshot
 dated 2026-11-14, prices a 198-row board of pre-token protocols by
 implied value — value-if-it-launches multiplied by token odds — and
-each row carries a farm plan that is costed out, with an EV headline.
+every row carries a farm plan that is costed out, with an EV headline.
 
 ## How v6 differs from v5
 
-The v5 entry scored 94.89% with the judge (#319 of 22,924). That model
+The v5 entry scored 94.89% with the judge (#319 of 22,924). Its model
 was a single ridge at lambda 30 with pooled category dummies. v6 keeps
 that model and adds exactly one term: the interaction of log10 TVL with
 log10 chain count, so the value of an extra chain grows with size. The
@@ -41,6 +41,9 @@ total implied across 198 rows and 9 FARM / 70 MARGINAL / 38 THIN /
 81 SKIP verdicts.
 
 ## Running it
+
+Run the entrypoint with the snapshot as input and an output directory
+of your choice:
 
 ```sh
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
@@ -74,7 +77,7 @@ node tests/self-test.mjs <snapshot.json>
 ```
 
 The self-test runs `main.ts` twice and requires byte-identical
-`board.json`, `data.js` and `dossier.json`, checks the board invariants
-(100–4000 rows, ranks 1..N, implied values never rise, every watchlist
-slug present, farm steps 3–12 strings of 20–600 chars), checks the
-dossier text budget, and prints the held-out numbers.
+`board.json`, `data.js` and `dossier.json`. It also checks the board
+invariants (100–4000 rows, ranks 1..N, implied values never rise, every
+watchlist slug present, farm steps 3–12 strings of 20–600 chars),
+checks the dossier text budget, and prints the held-out numbers.

@@ -15,6 +15,13 @@
 // point — a silent model change is the one failure this file exists to
 // catch, because the entry's score is the board's, and a board that drifted
 // between the local run and the submitted commit is a board nobody checked.
+//
+// How it runs. Each build goes into its own temp directory, so the two
+// runs cannot share state through the filesystem; the only shared input
+// is the snapshot and the repo itself. Every check after the builds reads
+// from the first run's output, except the determinism comparison, which
+// reads both. A failure prints FAIL and exits 1 at the first problem it
+// finds, so a passing run means every check below it also passed.
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { readFile, stat, readdir } from "node:fs/promises";
@@ -22,21 +29,23 @@ import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoDir = process.argv[3]
+const repo = process.argv[3]
   ? resolve(process.argv[3])
   : resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const snapshotPath = resolve(process.argv[2]);
-const firstOut = join(tmpdir(), "v6-selftest-out1");
-const secondOut = join(tmpdir(), "v6-selftest-out2");
+const snapshot = resolve(process.argv[2]);
+const outA = join(tmpdir(), "v6-selftest-out1");
+const outB = join(tmpdir(), "v6-selftest-out2");
 
-async function fileHash(path) {
+async function hashFile(path) {
   return createHash("sha256").update(await readFile(path)).digest("hex");
 }
 
-function runEntry(dir) {
+// Run main.ts once into dir, capturing stdout; a non-zero exit rejects
+// with the stderr attached, so a build failure reads as a test failure.
+function runBuild(dir) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const proc = spawn("node", ["main.ts", "--input", snapshotPath], {
-      cwd: repoDir,
+    const proc = spawn("node", ["main.ts", "--input", snapshot], {
+      cwd: repo,
       env: { ...process.env, MAKEFUN_OUTPUT_DIR: dir },
     });
     let stdout = "";
@@ -50,57 +59,60 @@ function runEntry(dir) {
   });
 }
 
-function fail(msg) {
+function failWith(msg) {
   console.error("FAIL:", msg);
   process.exit(1);
 }
 
-async function pathExists(p) {
+async function exists(p) {
   try { await stat(p); return true; } catch { return false; }
 }
 
 async function main() {
-  const summary = await runEntry(firstOut);
-  await runEntry(secondOut);
+  const buildLog = await runBuild(outA);
+  await runBuild(outB);
 
+  // Determinism first: the two runs must agree byte for byte on every
+  // machine-readable output, or the entry is not reproducible.
   for (const f of ["board.json", "data.js"]) {
-    const [a, b] = await Promise.all([fileHash(join(firstOut, f)), fileHash(join(secondOut, f))]);
-    if (a !== b) fail(`determinism: ${f} differs between runs`);
+    const [a, b] = await Promise.all([hashFile(join(outA, f)), hashFile(join(outB, f))]);
+    if (a !== b) failWith(`determinism: ${f} differs between runs`);
     console.log(`determinism ${f}: identical (${a.slice(0, 16)})`);
   }
-  const dossierInBoth = await pathExists(join(firstOut, "dossier.json")) &&
-    await pathExists(join(secondOut, "dossier.json"));
+  const dossierInBoth = await exists(join(outA, "dossier.json")) &&
+    await exists(join(outB, "dossier.json"));
   if (dossierInBoth) {
-    const [a, b] = await Promise.all([fileHash(join(firstOut, "dossier.json")), fileHash(join(secondOut, "dossier.json"))]);
-    if (a !== b) fail("determinism: dossier.json differs between runs");
+    const [a, b] = await Promise.all([hashFile(join(outA, "dossier.json")), hashFile(join(outB, "dossier.json"))]);
+    if (a !== b) failWith("determinism: dossier.json differs between runs");
     console.log("determinism dossier.json: identical");
   } else {
     console.log("determinism dossier.json: skipped (no screenshots in repo yet)");
   }
 
-  const board = JSON.parse(await readFile(join(firstOut, "board.json"), "utf8"));
+  // Board invariants: shape, order, coverage, farm-plan shape.
+  const board = JSON.parse(await readFile(join(outA, "board.json"), "utf8"));
   const rows = board.rows;
-  if (rows.length < 100 || rows.length > 4000) fail(`row count ${rows.length} outside 100-4000`);
+  if (rows.length < 100 || rows.length > 4000) failWith(`row count ${rows.length} outside 100-4000`);
   for (let i = 0; i < rows.length; i++) {
-    if (rows[i].rank !== i + 1) fail(`rank not 1..N at index ${i}`);
+    if (rows[i].rank !== i + 1) failWith(`rank not 1..N at index ${i}`);
     if (i > 0 && rows[i].implied_value_usd > rows[i - 1].implied_value_usd) {
-      fail("implied values rise down the board");
+      failWith("implied values rise down the board");
     }
-    if (rows[i].implied_value_usd <= 0) fail(`non-positive implied value at rank ${i + 1}`);
+    if (rows[i].implied_value_usd <= 0) failWith(`non-positive implied value at rank ${i + 1}`);
     const steps = rows[i].farm_steps;
     if (!Array.isArray(steps) || steps.length < 3 || steps.length > 12) {
-      fail(`farm_steps count out of range at rank ${i + 1}`);
+      failWith(`farm_steps count out of range at rank ${i + 1}`);
     }
     for (const s of steps) {
       if (typeof s !== "string" || s.trim().length < 20 || s.trim().length > 600) {
-        fail(`farm_step length out of range at rank ${i + 1}`);
+        failWith(`farm_step length out of range at rank ${i + 1}`);
       }
     }
   }
-  const snap = JSON.parse(await readFile(snapshotPath, "utf8"));
+  const snap = JSON.parse(await readFile(snapshot, "utf8"));
   const boardSlugs = new Set(rows.map((r) => r.slug));
   for (const slug of snap.watchlist) {
-    if (!boardSlugs.has(slug)) fail(`missing watchlist slug ${slug}`);
+    if (!boardSlugs.has(slug)) failWith(`missing watchlist slug ${slug}`);
   }
   console.log(`board: ${rows.length} rows, ranks 1..N, implied never rises, watchlist ${board.watchlist_covered}/${board.watchlist_total}, total implied $${board.total_implied_usd.toLocaleString("en-US")}`);
 
@@ -108,54 +120,59 @@ async function main() {
   // dashboard or the docs are rewritten. The board checksum below is the
   // v6 board (pooled categories, lambda 30, +TVL×chains interaction); if
   // it changes, the model changed, and the entry is a different board.
-  const boardHash = await fileHash(join(firstOut, "board.json"));
+  const boardHash = await hashFile(join(outA, "board.json"));
   if (!boardHash.startsWith("16509555b1aa54e6")) {
-    fail(`board checksum moved: ${boardHash.slice(0, 16)} (expected 16509555b1aa54e6)`);
+    failWith(`board checksum moved: ${boardHash.slice(0, 16)} (expected 16509555b1aa54e6)`);
   }
   console.log(`board checksum: ${boardHash.slice(0, 16)} (v6 fingerprint OK)`);
 
   // Top row and verdict mix of the v6 board, as chosen by the dual
   // held-out test. A move here means the model, not the docs, changed.
   const top = rows[0];
-  if (top.slug !== "polymarket-international") fail(`top row is ${top.slug}, expected polymarket-international`);
+  if (top.slug !== "polymarket-international") failWith(`top row is ${top.slug}, expected polymarket-international`);
   if (Math.abs(top.implied_value_usd - 25880262) / 25880262 > 0.005) {
-    fail(`top implied ${top.implied_value_usd} moved more than 0.5% from 25880262`);
+    failWith(`top implied ${top.implied_value_usd} moved more than 0.5% from 25880262`);
   }
   console.log(`top row: ${top.slug} $${top.implied_value_usd.toLocaleString("en-US")} implied`);
   const wantVerdicts = { FARM: 9, MARGINAL: 70, THIN: 38, SKIP: 81 };
   const gotVerdicts = board.verdict_counts || {};
   for (const [k, v] of Object.entries(wantVerdicts)) {
-    if (gotVerdicts[k] !== v) fail(`verdict ${k} is ${gotVerdicts[k]}, expected ${v}`);
+    if (gotVerdicts[k] !== v) failWith(`verdict ${k} is ${gotVerdicts[k]}, expected ${v}`);
   }
   console.log(`verdicts: FARM ${gotVerdicts.FARM} / MARGINAL ${gotVerdicts.MARGINAL} / THIN ${gotVerdicts.THIN} / SKIP ${gotVerdicts.SKIP}`);
 
-  const dashDir = join(firstOut, "dashboard");
+  // Dossier text budget: the generated dashboard source must fit the
+  // 64KiB text cap, or the dossier build cuts it mid-file.
+  const dashDir = join(outA, "dashboard");
   const names = (await readdir(dashDir)).filter((n) => /\.(js|css|html|md)$/.test(n));
   let sourceBytes = 0;
   for (const n of names) sourceBytes += (await stat(join(dashDir, n))).size;
   console.log(`dashboard source: ${sourceBytes} bytes (${names.join(", ")})`);
-  if (sourceBytes >= 65536) fail(`dashboard source ${sourceBytes} >= 65536 (dossier text cap)`);
+  if (sourceBytes >= 65536) failWith(`dashboard source ${sourceBytes} >= 65536 (dossier text cap)`);
 
   // The generated dashboard must carry the fitted model (the build
   // injects it where the source says __MODEL_JSON__) and must make no
   // network requests: the page is fully offline by rule.
   const genAppJs = await readFile(join(dashDir, "app.js"), "utf8");
-  if (genAppJs.includes("__MODEL_JSON__")) fail("generated app.js still carries the __MODEL_JSON__ placeholder");
+  if (genAppJs.includes("__MODEL_JSON__")) failWith("generated app.js still carries the __MODEL_JSON__ placeholder");
   if (/fetch\s*\(|XMLHttpRequest|new WebSocket/.test(genAppJs)) {
-    fail("generated app.js makes network requests");
+    failWith("generated app.js makes network requests");
   }
-  const srcAppJs = await readFile(join(repoDir, "dashboard", "app.js"), "utf8");
-  if (!srcAppJs.includes("__MODEL_JSON__")) fail("source dashboard/app.js lost its __MODEL_JSON__ placeholder");
+  const srcAppJs = await readFile(join(repo, "dashboard", "app.js"), "utf8");
+  if (!srcAppJs.includes("__MODEL_JSON__")) failWith("source dashboard/app.js lost its __MODEL_JSON__ placeholder");
   if (/fetch\s*\(|XMLHttpRequest|new WebSocket/.test(srcAppJs)) {
-    fail("source dashboard/app.js makes network requests");
+    failWith("source dashboard/app.js makes network requests");
   }
   console.log("dashboard: model injected, no network calls in source or generated app.js");
 
-  const shotDir = join(firstOut, "screenshots");
-  if (await pathExists(shotDir)) {
+  // Screenshots: size caps only. A screenshot outside the recommended
+  // 300–350KB only warns — the RULES cap is 512KB, and the shape of the
+  // render is the dashboard's job, not this file's.
+  const shotDir = join(outA, "screenshots");
+  if (await exists(shotDir)) {
     for (const n of await readdir(shotDir)) {
       const size = (await stat(join(shotDir, n))).size;
-      if (size > 524288) fail(`screenshot ${n} ${size} bytes > 512KB cap`);
+      if (size > 524288) failWith(`screenshot ${n} ${size} bytes > 512KB cap`);
       if (size < 300 * 1024 || size > 350 * 1024) {
         console.log(`WARN: screenshot ${n} ${size} bytes outside the recommended 300-350KB`);
       } else {
@@ -171,26 +188,26 @@ async function main() {
 
   // v6 assertions: 5 numeric features incl. the interaction, metrics at
   // the verified values, no stale v5 numbers in the method note.
-  const dataSrc = await readFile(join(firstOut, "data.js"), "utf8");
+  const dataSrc = await readFile(join(outA, "data.js"), "utf8");
   const data = JSON.parse(dataSrc.replace(/^window\.RADAR_DATA = /, "").replace(/;\s*$/, ""));
   const numeric = data.model.features.filter((f) => !f.name.startsWith("category:"));
-  if (numeric.length !== 5) fail(`numeric features ${numeric.length}, expected 5`);
-  if (numeric[4].name !== "log10 TVL × log10 chains") fail(`5th feature is ${numeric[4].name}`);
+  if (numeric.length !== 5) failWith(`numeric features ${numeric.length}, expected 5`);
+  if (numeric[4].name !== "log10 TVL × log10 chains") failWith(`5th feature is ${numeric[4].name}`);
   for (const f of numeric) {
-    if (f.clamp === null || f.clamp === undefined) fail(`feature ${f.name} has no clamp range`);
+    if (f.clamp === null || f.clamp === undefined) failWith(`feature ${f.name} has no clamp range`);
   }
-  if (Math.abs(v.loo_med_ape_pct - 73.39) > 1.0) fail(`LOO ${v.loo_med_ape_pct} not 73.39±1.0`);
-  if (Math.abs(v.ts_med_ape_pct - 66.47) > 1.0) fail(`TS ${v.ts_med_ape_pct} not 66.47±1.0`);
+  if (Math.abs(v.loo_med_ape_pct - 73.39) > 1.0) failWith(`LOO ${v.loo_med_ape_pct} not 73.39±1.0`);
+  if (Math.abs(v.ts_med_ape_pct - 66.47) > 1.0) failWith(`TS ${v.ts_med_ape_pct} not 66.47±1.0`);
   const wfMean = v.walk_forward_med_ape_pct.reduce((s, x) => s + x, 0) / v.walk_forward_med_ape_pct.length;
-  if (Math.abs(wfMean - 72.81) > 1.0) fail(`WF mean ${wfMean.toFixed(2)} not 72.81±1.0`);
-  if (Math.abs(data.model.validation.r2 - 0.402) > 0.01) fail(`R2 ${data.model.validation.r2} not 0.402±0.01`);
-  if (rows[0].implied_value_usd < 20_000_000) fail(`top1 $${rows[0].implied_value_usd} < $20M`);
+  if (Math.abs(wfMean - 72.81) > 1.0) failWith(`WF mean ${wfMean.toFixed(2)} not 72.81±1.0`);
+  if (Math.abs(data.model.validation.r2 - 0.402) > 0.01) failWith(`R2 ${data.model.validation.r2} not 0.402±0.01`);
+  if (rows[0].implied_value_usd < 20_000_000) failWith(`top1 $${rows[0].implied_value_usd} < $20M`);
   const methodText = await readFile(join(dashDir, "01-method.md"), "utf8");
-  if (!methodText.includes("TVL×chains")) fail("method note does not mention the interaction");
-  if (!methodText.includes("73.39")) fail("method note lacks the v6 LOO number");
+  if (!methodText.includes("TVL×chains")) failWith("method note does not mention the interaction");
+  if (!methodText.includes("73.39")) failWith("method note lacks the v6 LOO number");
   console.log(`v6: 5 numeric features incl. interaction, LOO ${v.loo_med_ape_pct}% / WF ${wfMean.toFixed(2)}% / TS ${v.ts_med_ape_pct}% / R2 ${data.model.validation.r2}`);
   console.log("summary stdout (first run):");
-  console.log(summary.trim());
+  console.log(buildLog.trim());
   console.log("PASS");
 }
 
